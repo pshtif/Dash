@@ -61,13 +61,21 @@ namespace Dash
                         
                         if (target == null)
                         {
-                            if (value is GameObject gameObject)
+                            try
                             {
-                                target = gameObject.transform;
-                            } 
-                            else if (value is Component component)
+                                if (value is GameObject gameObject)
+                                {
+                                    target = gameObject.transform;
+                                }
+                                else if (value is Component component)
+                                {
+                                    target = component.transform;
+                                }
+                            }
+                            catch (Exception e)
                             {
-                                target = component.transform;
+                                Debug.LogError($"[DASH] exception in RetargetNodeBase 1, graph path: {_graph?.Controller?.transform.GetPath()}, node: {_model.id}, comment: {_model.comment}; type: {value?.GetType()} Exception:{e}");
+                                throw;
                             }
                         }
                     }
@@ -89,7 +97,15 @@ namespace Dash
                         {
                             string find = GetParameterValue(Model.targetName, p_flowData);
                             GameObject go = GameObject.Find(find);
-                            target = go == null ? null : go.transform;
+                            try
+                            {
+                                target = go == null ? null : go.transform;
+                            }
+                            catch (Exception e)
+                            {
+                                Debug.LogError($"[DASH] exception in RetargetNodeBase 2, graph path: {_graph?.Controller?.transform.GetPath()}, node: {_model.id}, target name: {find}, comment: {_model.comment}; Exception:{e}");
+                                throw;
+                            }
                         }
                     }
                 }
