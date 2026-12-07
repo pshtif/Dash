@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 ## RELEASES
 
+### Release 0.15.0 - 07.12.2026
+
+#### Added
+
+- added executions: every flow through a graph is tracked as its own GraphExecution and can be stopped on its own, see Documentation/ExecutionToken.md
+- added DashController.ExecuteInput, Stop, StopAnimations and StopExecutionsByInput/ByEvent/ByTarget, with the same on DashGraph
+- added SendEvent overloads with an out GraphExecution parameter on DashController and DashGraph, existing SendEvent signatures are unchanged
+- added OnComplete callbacks on GraphExecution
+- added StopMode.FLOW to StopNode, saved NONE/GRAPH/CONNECTED values are unchanged
+- added detachExecution option to SendCustomEventNode
+- added errorsCancelFlow to DashRuntimeConfig (off by default), when on a node error cancels the whole flow that hit it
+- added OnExecuteEnd(NodeFlowData), TrackTween and UntrackTween for custom nodes
+
+#### Changed
+
+- changed Stop of a graph, StopNode GRAPH, stopOnDisable and controller destroy to tear down flows that are still running: objects they spawned are removed (destroyed or returned to their pool) and sequencer slots they hold are released, objects spawned by flows that already finished are kept
+- changed a node that raised an error to work again on its next run, previously it blocked every later flow for the life of the graph
+- changed StopAnimationsNode to work again, it stops animations on its target
+
+#### Fixed
+
+- fixed stopped flows blocking their event sequencer forever
+- fixed tweens of AnimateWithPresetNode and RetargetAdvancedNode surviving a stop
+- fixed killOnNullEncounter killing the animations of every flow on that node instead of only the one with the dead target
+- fixed execution count leaking on nodes that raised an error
+
+#### Deprecated
+
+- deprecated parameterless OnExecuteEnd() in custom nodes, it still works, use OnExecuteEnd(p_flowData)
+- deprecated DashReservedParameterNames.STOP_MODE, it is not used by Dash
+
 ### Release 0.14.19 - 23.09.2026
 
 #### Added
