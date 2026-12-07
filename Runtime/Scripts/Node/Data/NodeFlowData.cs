@@ -16,6 +16,16 @@ namespace Dash
         // assigns one. Runtime-only; never serialized into a graph asset.
         public GraphExecution execution;
 
+        // Per-node error state of ONE run through ONE node. The flow data handed to a node body is
+        // that node's private clone, so these mark "this run of this node errored" without touching
+        // concurrent flows on the same node. Deliberately not copied by Clone(): the next node
+        // starts clean. Used only when errors do not cancel the flow (see NodeBase.SetError).
+        [NonSerialized]
+        internal bool nodeErrored;
+
+        [NonSerialized]
+        internal bool nodeFrameClosed;
+
         protected Dictionary<string, object> _attributes;
 
         public NodeFlowData(Dictionary<string, object> p_properties = null)

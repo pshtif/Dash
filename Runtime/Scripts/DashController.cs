@@ -227,19 +227,45 @@ namespace Dash
                 _graphInstance.TickExecutions();
         }
 
-        public GraphExecution SendEvent(string p_name)
+        // SendEvent stays void: existing code passes it as an Action<string> and scenes wire it to
+        // UnityEvents (Button.onClick) in the inspector, and both bind only to a void method.
+        // The flow handle is returned through the out overloads below, the same shape as
+        // DashGraph.ExecuteGraphInput(name, data, out execution).
+        public void SendEvent(string p_name)
         {
-            Initialize();
-
-            return Graph != null ? Graph.SendEvent(p_name, GetTarget()) : null;
+            SendEvent(p_name, out _);
         }
 
-        public GraphExecution SendEvent(string p_name, NodeFlowData p_flowData)
+        public void SendEvent(string p_name, NodeFlowData p_flowData)
+        {
+            SendEvent(p_name, p_flowData, out _);
+        }
+
+        /// <summary>
+        /// Sends an event and hands back the flow's <see cref="GraphExecution"/> so the triggered
+        /// cascade can be stopped individually. p_execution is null when there is no graph.
+        /// </summary>
+        public void SendEvent(string p_name, out GraphExecution p_execution)
         {
             Initialize();
 
+            p_execution = null;
+
+            if (Graph != null) Graph.SendEvent(p_name, GetTarget(), out p_execution);
+        }
+
+        /// <summary>
+        /// Sends an event with flow data and hands back the flow's <see cref="GraphExecution"/>.
+        /// p_execution is null when there is no graph or no target.
+        /// </summary>
+        public void SendEvent(string p_name, NodeFlowData p_flowData, out GraphExecution p_execution)
+        {
+            Initialize();
+
+            p_execution = null;
+
             if (Graph == null || GetTarget() == null)
-                return null;
+                return;
 
             p_flowData = p_flowData == null ? NodeFlowDataFactory.Create(GetTarget()) : p_flowData.Clone();
 
@@ -250,7 +276,7 @@ namespace Dash
 
             p_flowData.SetAttribute(DashReservedParameterNames.EVENT, p_name);
 
-            return Graph.SendEvent(p_name, p_flowData);
+            Graph.SendEvent(p_name, p_flowData, out p_execution);
         }
 
         /// <summary>

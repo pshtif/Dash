@@ -42,6 +42,11 @@ namespace Dash
         public bool enableCustomExpressionClasses = false;
         
         public bool allowAttributeTypeChange = false;
+
+        [Tooltip("Off (default): a node error blocks only that node's output for that run; the rest " +
+                 "of the flow keeps running. On: a node error cancels the whole flow that hit it - " +
+                 "its other branches stop, its tweens are killed and objects it spawned are removed.")]
+        public bool errorsCancelFlow = false;
         
         public string packageVersion;
 

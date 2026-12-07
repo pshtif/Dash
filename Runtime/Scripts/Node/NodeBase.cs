@@ -215,6 +215,22 @@ namespace Dash
 
             OnExecuteStart(flowData);
 
+            // A body that errored and returned without closing its frame (many error sites just
+            // SetError-and-return) would leave the node counted as running and the flow counted
+            // as in flight forever. Close it here. If the body left async work behind that ends
+            // later, that late OnExecuteEnd is skipped by the nodeFrameClosed mark.
+            if (flowData.nodeErrored && !flowData.nodeFrameClosed)
+            {
+                flowData.nodeFrameClosed = true;
+
+                GraphExecution execution = flowData.execution;
+                if (execution == null || !execution.IsStopped)
+                {
+                    ExecutionCount--;
+                    execution?.ExitNode(this);
+                }
+            }
+
             _currentFlowData = previousFlow;
         }
 
@@ -226,10 +242,18 @@ namespace Dash
         protected void OnExecuteOutput(int p_index, NodeFlowData p_flowData)
         {
             // A stopped or failed flow does not propagate: its async work was killed and its
-            // frames released. (SetError fails the execution directly, so no node-flag check —
-            // the old node-level check was the never-resets latch that blocked healthy flows.)
+            // frames released.
             GraphExecution execution = p_flowData?.execution;
             if (execution != null && execution.IsStopped)
+                return;
+
+            // An errored run of this node does not continue out of it. Scoped to the run, not the
+            // node: the mark sits on the run's own flow data (covers outputs fired later from a
+            // callback) and on the body currently executing (covers outputs fired with a cloned
+            // flow data right after the error). The old node-level flag blocked every later flow
+            // through the node forever; this does not.
+            if ((p_flowData != null && p_flowData.nodeErrored) ||
+                (_currentFlowData != null && _currentFlowData.nodeErrored))
                 return;
 
             Graph.ExecuteNodeOutputs(this, p_index, p_flowData);
@@ -243,6 +267,20 @@ namespace Dash
             GraphExecution execution = p_flowData?.execution;
             if (execution != null && execution.IsStopped)
                 return;
+
+            // An errored run closes its frame exactly once: here if the body does it itself, or
+            // in Execute right after the body returns if it does not.
+            NodeFlowData errored = _currentFlowData != null && _currentFlowData.nodeErrored
+                ? _currentFlowData
+                : (p_flowData != null && p_flowData.nodeErrored ? p_flowData : null);
+
+            if (errored != null)
+            {
+                if (errored.nodeFrameClosed)
+                    return;
+
+                errored.nodeFrameClosed = true;
+            }
 
             ExecutionCount--;
             execution?.ExitNode(this);
@@ -265,17 +303,39 @@ namespace Dash
             }
         }
 
-        // Legacy overload for third-party nodes compiled against the old signature. It can only
-        // touch the node-level count — with no flow data it cannot attribute the frame to an
-        // execution, so such nodes will not participate in per-execution stop/teardown. All
-        // built-in nodes call OnExecuteEnd(NodeFlowData).
+        // Legacy overload for third-party nodes written against the old signature. With no flow
+        // data it has to work out whose frame it is closing — and it must close one, or the flow
+        // would count as running forever (kept in the graph's registry, torn down by a later Stop
+        // long after it finished). All built-in nodes call OnExecuteEnd(NodeFlowData).
+        //   1. Called from inside the synchronous node body: the flow is the one captured by
+        //      Execute. Exact, and the common case.
+        //   2. Called later (after an await or from a tween callback): close the oldest live
+        //      execution that still has a frame open on this node. Exact while one flow waits in
+        //      the node; with several waiting at once the frames may close in a different order
+        //      than the flows finish — counts still balance, but a per-flow stop or OnComplete can
+        //      act on the wrong one in between. Moving the node to OnExecuteEnd(NodeFlowData)
+        //      removes that limit.
         [Obsolete("Use OnExecuteEnd(NodeFlowData p_flowData) so the frame can be attributed to its execution.")]
         protected void OnExecuteEnd()
         {
-            if (!hasErrorsInExecution)
+            if (_currentFlowData != null && _currentFlowData.execution != null)
+            {
+                OnExecuteEnd(_currentFlowData);
+                return;
+            }
+
+            GraphExecution execution = _graph != null ? _graph.FindExecutionWithOpenFrame(this) : null;
+            if (execution != null)
             {
                 ExecutionCount--;
+                execution.ExitNode(this);
+                return;
             }
+
+            // No live execution holds a frame here: an execution-less flow (editor preview), or a
+            // stopped flow whose frames were already released. Never drive the count negative.
+            if (ExecutionCount > 0)
+                ExecutionCount--;
         }
 
         public virtual bool IsSynchronous()
@@ -327,12 +387,27 @@ namespace Dash
             }
             hasErrorsInExecution = true;
 
-            // Errors are execution-scoped: fail the flow that hit them. Full teardown (frames
-            // released — including sites that SetError-and-return without OnExecuteEnd, which used
-            // to leak their frame forever), remaining branches halt, disposables run, and
-            // OnComplete fires with HasErrors set. Concurrent flows through this node and future
-            // runs are untouched.
-            _currentFlowData?.execution?.Fail();
+            // Raised outside a synchronous node body (after an await, in a tween callback): there
+            // is no captured flow, so the error is the visual flag only.
+            if (_currentFlowData == null)
+                return;
+
+            // What an error does to the flow is a project choice (DashRuntimeConfig.errorsCancelFlow):
+            //   off (default, what released versions did): only this run of this node is blocked —
+            //     nothing continues out of it; the flow's other branches, tweens and spawned
+            //     objects are untouched.
+            //   on: the error fails the whole flow that hit it — full teardown (remaining branches
+            //     halt, tweens die, frames release, disposables run) and OnComplete fires with
+            //     HasErrors set.
+            // Either way concurrent flows through this node and future runs are untouched, and the
+            // errored frame is released (sites that SetError-and-return used to leak it forever).
+            DashRuntimeConfig config = DashCore.Instance.Config;
+            GraphExecution execution = _currentFlowData.execution;
+
+            if (config != null && config.errorsCancelFlow && execution != null)
+                execution.Fail();
+            else
+                _currentFlowData.nodeErrored = true;
         }
         
         protected void ValidateUniqueId()

@@ -93,9 +93,8 @@ namespace Dash
         // Invalid-target check mirroring CheckException. Returns true when p_object is null or a
         // destroyed Unity object. With the invalid output connected the scenario counts as handled:
         // no error is raised and ExecuteOnTarget routes the flow out the invalid output. Without a
-        // connection it is an error: SetError fails the current execution (errors are
-        // execution-scoped on this branch), so the flow is torn down rather than continuing out
-        // the default output as it does on main.
+        // connection it is an error and goes through SetError: by default nothing continues out of
+        // this run of the node; with DashRuntimeConfig.errorsCancelFlow the whole flow is torn down.
         protected bool CheckInvalidTarget(object p_object, string p_warning = null)
         {
             if (p_object != null && !(p_object is UnityEngine.Object && (UnityEngine.Object)p_object == null))

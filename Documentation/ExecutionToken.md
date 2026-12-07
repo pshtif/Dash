@@ -77,7 +77,7 @@ mint time with its origin — `OriginType` (INPUT / EVENT / NONE), `OriginName` 
 arrives already carrying an execution keeps its original origin through events and subgraphs.
 
 ```c#
-GraphExecution execution = controller.SendEvent("Popup");   // event sends return the handle too
+controller.SendEvent("Popup", out GraphExecution execution);   // event sends hand back the handle too
 
 controller.Stop(executionId);                    // by id (registry lookup)
 controller.StopExecutionsByInput("Run");         // every live flow started from input "Run"
@@ -117,17 +117,26 @@ controller fires pending callbacks synchronously after its final stop rather tha
 them. Registering after the flow ended but before firing is safe (the execution re-registers
 with its graph so a tick still observes it).
 
-**Errors fail the flow.** `SetError` (and everything built on it — `CheckException`, parameter
-evaluation failures) now fails the erroring node's EXECUTION: `GraphExecution.Fail()` marks
-`HasErrors` and runs the standard teardown — remaining branches halt, tweens die, frames
-release, disposables run (an errored sequenced flow frees its slot instead of deadlocking the
-queue), and `OnComplete` fires with `IsStopped` and `HasErrors` both set. Concurrent flows
-through the same node and future runs are untouched: the old node-level error flag is now
-purely an editor visual (red outline until the node's next run) and no longer gates anything —
-its historic never-resets latch, which blocked every future flow through an errored node and
-leaked `ExecutionCount` forever, is gone. `NodeBase` captures the current flow around the
-synchronous node body so `SetError` needs no signature change; error sites that return without
-calling `OnExecuteEnd` no longer leak their frame (teardown released it).
+**Errors are scoped to the run, and can optionally fail the flow.** What `SetError` (and
+everything built on it — `CheckException`, parameter evaluation failures) does to the flow is a
+project setting, `DashRuntimeConfig.errorsCancelFlow`:
+
+- **Off (default — what released versions did).** Only this run of the erroring node is blocked:
+  nothing continues out of it. The flow's other branches, its tweens and the objects it spawned
+  are untouched, so a graph that has always logged a harmless warning in one branch plays exactly
+  as before.
+- **On.** The error fails the erroring node's EXECUTION: `GraphExecution.Fail()` marks
+  `HasErrors` and runs the standard teardown — remaining branches halt, tweens die, frames
+  release, disposables run (an errored sequenced flow frees its slot instead of deadlocking the
+  queue), and `OnComplete` fires with `IsStopped` and `HasErrors` both set.
+
+In both modes concurrent flows through the same node and future runs are untouched: the old
+node-level error flag is now purely an editor visual (red outline until the node's next run) and
+no longer gates anything — its historic never-resets latch, which blocked every future flow
+through an errored node and leaked `ExecutionCount` forever, is gone. `NodeBase` captures the
+current flow around the synchronous node body so `SetError` needs no signature change; error
+sites that return without calling `OnExecuteEnd` no longer leak their frame (it is released right
+after the node body returns, or by the teardown when the flow is failed).
 
 **Register-on-entry and graph locality.** A graph registers not only the executions it mints
 but every execution that ENTERS it (a cross-controller event cascade, a flow entering a
@@ -165,7 +174,7 @@ every register-on-entry, so receive-only graphs stay bounded.
    closing (exact accounting; the pre-2021 version leaked `ExecutionCount`);
    `DashGraph.StopAnimations` / `DashController.StopAnimations`; `StopAnimationsNode` restored.
 8. **Addressable executions** — origin stamping (`ExecutionOriginType` + name + initial
-   target) on every mint; `SendEvent` returns the flow handle (graph and controller);
+   target) on every mint; `SendEvent` hands back the flow handle through `out` overloads (graph and controller);
    registry queries `GetExecution(id)` / `Stop(id)` / `StopExecutionsByInput` / `ByEvent` /
    `ByTarget` with snapshot-then-stop iteration safety. Register-on-entry: graphs register
    executions that enter them, and graph-scoped stops own only flows with frames currently
@@ -175,15 +184,19 @@ every register-on-entry, so receive-only graphs stay bounded.
 9. **Completion callbacks** — `execution.OnComplete` fired once per flow from
    `DashGraph.TickExecutions` (controller Update / previewer tick); registry pruning protects
    entries with unfired callbacks; late registration re-registers with the graph.
-10. **Execution-scoped errors** — `SetError` fails the current flow via
-    `GraphExecution.Fail()` (HasErrors + full teardown + OnComplete); node-level
-    `hasErrorsInExecution` demoted to editor visual, reset per run, no longer gating —
-    killing the never-resets latch and the errored-frame leak.
+10. **Run-scoped errors** — `SetError` blocks only the erroring run of the node by default, or
+    with `DashRuntimeConfig.errorsCancelFlow` fails the current flow via `GraphExecution.Fail()`
+    (HasErrors + full teardown + OnComplete); node-level `hasErrorsInExecution` demoted to
+    editor visual, reset per run, no longer gating — killing the never-resets latch and the
+    errored-frame leak.
 
 ## Custom node migration
 
-- Call `OnExecuteEnd(p_flowData)` instead of `OnExecuteEnd()` (old overload compiles with a
-  deprecation warning; such nodes do not participate in per-flow stop).
+- Call `OnExecuteEnd(p_flowData)` instead of `OnExecuteEnd()`. The old overload compiles with a
+  deprecation warning and still closes the flow's frame: exactly when called from the synchronous
+  node body, and by picking the oldest flow waiting in the node when called later (after an
+  await or from a tween callback) — so with several flows waiting in the same old-style node at
+  once, a per-flow stop or `OnComplete` can act on the wrong one until they all finish.
 - Book tweens with `TrackTween(tween, p_flowData)` / `UntrackTween(tween, p_flowData)` instead
   of a private list; delete tween-killing `Stop_Internal` overrides (the base handles it).
 - Register `p_flowData.execution?.RegisterDisposable(...)` for external claims that must be
@@ -205,10 +218,9 @@ every register-on-entry, so receive-only graphs stay bounded.
   cannot fail the flow, because the current-flow capture only spans the synchronous node body.
 - **`StoreStateNode` does not restore on stop** — auto-reverting transforms during teardown is
   a strong semantic, parked deliberately.
-- **`AnimateToTransformNode` with a null/destroyed target and no `OnInvalid` connected fails the
-  flow** — on main the same case logs a warning and continues out the default output. Here
-  `CheckInvalidTarget` goes through `SetError`, which is execution-scoped, so the run is torn
-  down. Connect `OnInvalid` to handle the case without an error.
+- **With `errorsCancelFlow` on, `AnimateToTransformNode` with a null/destroyed target and no
+  `OnInvalid` connected fails the flow** — `CheckInvalidTarget` goes through `SetError`, so the
+  run is torn down. Connect `OnInvalid` to handle the case without an error.
 - **Cross-controller events share one execution** — a global event sent from inside a graph
   carries its origin execution to every controller (one identity). Since register-on-entry
   each receiving graph can address it, and graph-scoped stops touch it only while it runs

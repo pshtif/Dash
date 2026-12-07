@@ -125,24 +125,36 @@ namespace Dash
             _initialized = true;
         }
 
-        public GraphExecution SendEvent(string p_name, Transform p_target)
+        // The two original SendEvent signatures stay void so existing callers, delegates and
+        // inspector-wired UnityEvents keep binding; the handle comes back through the out overloads.
+        public void SendEvent(string p_name, Transform p_target)
+        {
+            SendEvent(p_name, p_target, out _);
+        }
+
+        public void SendEvent(string p_name, NodeFlowData p_flowData)
+        {
+            SendEvent(p_name, p_flowData, out _);
+        }
+
+        public void SendEvent(string p_name, Transform p_target, out GraphExecution p_execution)
         {
             NodeFlowData flowData = new NodeFlowData();
             flowData.SetAttribute(DashReservedParameterNames.TARGET, p_target);
 
-            return SendEvent(p_name, flowData);
+            SendEvent(p_name, flowData, out p_execution);
         }
 
         /// <summary>
-        /// Sends an event into this graph and returns the flow's <see cref="GraphExecution"/> so
+        /// Sends an event into this graph and hands back the flow's <see cref="GraphExecution"/> so
         /// the triggered cascade can be stopped like any other flow. All listeners of one send
         /// share the one execution. When the flow data already carries an execution (an in-graph
-        /// resend), that original execution is returned.
+        /// resend), that original execution is handed back.
         /// </summary>
-        public GraphExecution SendEvent(string p_name, NodeFlowData p_flowData)
+        public void SendEvent(string p_name, NodeFlowData p_flowData, out GraphExecution p_execution)
         {
             p_flowData.SetAttribute(DashReservedParameterNames.EVENT, p_name);
-            GraphExecution execution = EnsureExecution(p_flowData, ExecutionOriginType.EVENT, p_name);
+            p_execution = EnsureExecution(p_flowData, ExecutionOriginType.EVENT, p_name);
 
             if (_nodeListeners.ContainsKey(p_name))
             {
@@ -161,8 +173,6 @@ namespace Dash
                     c.Invoke(p_flowData);
                 });
             }
-
-            return execution;
         }
 
         public void AddListener(string p_name, NodeBase p_node, int p_priority = 0, bool p_once = false)
@@ -477,6 +487,25 @@ namespace Dash
             }
 
             PruneExecutions();
+        }
+
+        // Used only by the obsolete parameterless NodeBase.OnExecuteEnd(), which has no flow data
+        // to say whose frame it is closing. Returns the oldest live execution that still has a
+        // frame open on p_node, or null. A scan over the flows running in this graph; built-in
+        // nodes never reach it.
+        internal GraphExecution FindExecutionWithOpenFrame(NodeBase p_node)
+        {
+            if (_executions == null)
+                return null;
+
+            for (int i = 0; i < _executions.Count; i++)
+            {
+                GraphExecution execution = _executions[i];
+                if (!execution.IsStopped && execution.FrameCount(p_node) > 0)
+                    return execution;
+            }
+
+            return null;
         }
 
         // Register-on-entry: an execution minted elsewhere (cross-controller event cascade, a flow
